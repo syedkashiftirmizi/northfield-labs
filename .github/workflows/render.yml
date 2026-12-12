@@ -1,8 +1,13 @@
 name: CI build
 
-# Manual trigger only. Standard GitHub-hosted runner only
-# (ubuntu-latest) - never a larger/paid runner label.
+# Triggers: manual dispatch, or push of input.enc +
+# render-params.json (parameters file carries only numbers).
+# Standard GitHub-hosted runner only (ubuntu-latest) - never a
+# larger/paid runner label.
 on:
+  push:
+    branches: [main]
+    paths: ["input.enc", "render-params.json"]
   workflow_dispatch:
     inputs:
       input_file:
@@ -33,7 +38,7 @@ on:
         default: "720"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -44,16 +49,35 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       chunks: ${{ steps.plan.outputs.chunks }}
+      input_file: ${{ steps.plan.outputs.input_file }}
+      fps: ${{ steps.plan.outputs.fps }}
+      duration: ${{ steps.plan.outputs.duration }}
+      width: ${{ steps.plan.outputs.width }}
+      height: ${{ steps.plan.outputs.height }}
     steps:
+      - uses: actions/checkout@v4
       - id: plan
         env:
-          TOTAL: ${{ inputs.total_frames }}
-          COUNT: ${{ inputs.chunk_count }}
+          IN_FILE: ${{ inputs.input_file }}
+          IN_FPS: ${{ inputs.fps }}
+          IN_DURATION: ${{ inputs.duration }}
+          IN_TOTAL: ${{ inputs.total_frames }}
+          IN_COUNT: ${{ inputs.chunk_count }}
+          IN_WIDTH: ${{ inputs.width }}
+          IN_HEIGHT: ${{ inputs.height }}
         run: |
           python3 - <<'PY'
           import json, os
-          total = int(os.environ["TOTAL"])
-          count = max(1, min(20, int(os.environ["COUNT"])))
+          # Push trigger: parameters come from render-params.json.
+          # Manual dispatch: inputs win when present.
+          params = {}
+          if os.path.exists("render-params.json"):
+              params = json.load(open("render-params.json"))
+          def pick(env, key, default=None):
+              v = os.environ.get(env) or ""
+              return v if v else params.get(key, default)
+          total = int(pick("IN_TOTAL", "total_frames"))
+          count = max(1, min(20, int(pick("IN_COUNT", "chunk_count", 10))))
           size = (total + count - 1) // count
           chunks = []
           for i in range(count):
@@ -63,8 +87,17 @@ jobs:
                   break
               chunks.append({"index": i, "start": start, "end": end})
           print("chunks:", chunks)
+          out = {
+              "chunks": json.dumps(chunks),
+              "input_file": pick("IN_FILE", "input_file", "input.enc"),
+              "fps": pick("IN_FPS", "fps", 30),
+              "duration": pick("IN_DURATION", "duration"),
+              "width": pick("IN_WIDTH", "width", 1280),
+              "height": pick("IN_HEIGHT", "height", 720),
+          }
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write("chunks=" + json.dumps(chunks) + "\n")
+              for k, v in out.items():
+                  f.write(f"{k}={v}\n")
           PY
 
   render:
@@ -90,7 +123,7 @@ jobs:
       - name: Prepare input
         env:
           INPUT_KEY: ${{ secrets.INPUT_KEY }}
-          INPUT_FILE: ${{ inputs.input_file }}
+          INPUT_FILE: ${{ needs.plan.outputs.input_file }}
         run: |
           set -euo pipefail
           test -n "$INPUT_KEY" || { echo "INPUT_KEY secret is not set"; exit 1; }
@@ -116,12 +149,12 @@ jobs:
         run: |
           node render_frames.mjs input.html \
             --frames-dir frames \
-            --fps "${{ inputs.fps }}" \
-            --duration "${{ inputs.duration }}" \
+            --fps "${{ needs.plan.outputs.fps }}" \
+            --duration "${{ needs.plan.outputs.duration }}" \
             --start-frame "${{ matrix.chunk.start }}" \
             --end-frame "${{ matrix.chunk.end }}" \
-            --width "${{ inputs.width }}" \
-            --height "${{ inputs.height }}"
+            --width "${{ needs.plan.outputs.width }}" \
+            --height "${{ needs.plan.outputs.height }}"
 
       - name: Verify chunk output
         env:
@@ -133,10 +166,22 @@ jobs:
           echo "expected $expected frames, got $actual"
           test "$actual" -eq "$expected"
 
-      - name: Upload output
-        uses: actions/upload-artifact@v4
-        with:
-          name: frames-${{ matrix.chunk.index }}
-          path: frames/
-          retention-days: 1
-          if-no-files-found: error
+      - name: Publish output branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Output goes to a per-chunk orphan branch so it can be
+          # fetched and deleted with plain git (artifact download
+          # and deletion require API auth). Branch is deleted by
+          # the operator immediately after fetching.
+          cd frames
+          git init -q -b "out-${{ github.run_id }}-${{ matrix.chunk.index }}"
+          git config user.name "ci"
+          git config user.email "ci@localhost"
+          git add -A
+          git commit -qm "output ${{ matrix.chunk.index }}"
+          git push -q --force \
+            "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" \
+            "HEAD:out-${{ github.run_id }}-${{ matrix.chunk.index }}"
+          echo "published out-${{ github.run_id }}-${{ matrix.chunk.index }}"
