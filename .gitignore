@@ -1,0 +1,10 @@
+# Never commit unencrypted inputs, keys, media or frames.
+*.html
+!examples/*.html
+*.key
+*.wav
+*.mp3
+*.mp4
+frames/
+node_modules/
+.env*

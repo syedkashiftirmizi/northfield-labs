@@ -1,0 +1,1 @@
+{"dependencies":{"puppeteer":"26.1.0"},"description":"Deterministic headless frame rendering toolkit for self-contained HTML scenes. Same file + same frame = identical pixels, so renders split safely across parallel CI jobs.","engines":{"node":">=20"},"name":"northfield-labs","private":true,"scripts":{"render":"node render_frames.mjs"},"type":"module","version":"1.0.0"}

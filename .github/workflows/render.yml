@@ -1,0 +1,130 @@
+name: CI build
+
+# Manual trigger only. Standard GitHub-hosted runner only
+# (ubuntu-latest) - never a larger/paid runner label.
+on:
+  workflow_dispatch:
+    inputs:
+      input_file:
+        description: "Encrypted input file in repo root, e.g. input.enc"
+        required: true
+        default: "input.enc"
+      fps:
+        description: "Frames per second"
+        required: true
+        default: "30"
+      duration:
+        description: "Scene duration in seconds"
+        required: true
+      total_frames:
+        description: "Total frames (duration x fps)"
+        required: true
+      chunk_count:
+        description: "Parallel chunks (1-20)"
+        required: true
+        default: "10"
+      width:
+        description: "Frame width"
+        required: false
+        default: "1280"
+      height:
+        description: "Frame height"
+        required: false
+        default: "720"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      chunks: ${{ steps.plan.outputs.chunks }}
+    steps:
+      - id: plan
+        env:
+          TOTAL: ${{ inputs.total_frames }}
+          COUNT: ${{ inputs.chunk_count }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          total = int(os.environ["TOTAL"])
+          count = max(1, min(20, int(os.environ["COUNT"])))
+          size = (total + count - 1) // count
+          chunks = []
+          for i in range(count):
+              start = i * size
+              end = min(total, start + size)
+              if start >= end:
+                  break
+              chunks.append({"index": i, "start": start, "end": end})
+          print("chunks:", chunks)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("chunks=" + json.dumps(chunks) + "\n")
+          PY
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        chunk: ${{ fromJson(needs.plan.outputs.chunks) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install renderer (pinned puppeteer + its Chrome)
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+      - name: Prepare input
+        env:
+          INPUT_KEY: ${{ secrets.INPUT_KEY }}
+          INPUT_FILE: ${{ inputs.input_file }}
+        run: |
+          set -euo pipefail
+          test -n "$INPUT_KEY" || { echo "INPUT_KEY secret is not set"; exit 1; }
+          test -f "$INPUT_FILE" || { echo "encrypted input file not found: $INPUT_FILE"; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+            -in "$INPUT_FILE" -out input.html \
+            -pass env:INPUT_KEY
+          echo "input ready ($(stat -c%s input.html) bytes)"
+
+      - name: Build chunk ${{ matrix.chunk.index }} (frames ${{ matrix.chunk.start }}-${{ matrix.chunk.end }})
+        run: |
+          node render_frames.mjs input.html \
+            --frames-dir frames \
+            --fps "${{ inputs.fps }}" \
+            --duration "${{ inputs.duration }}" \
+            --start-frame "${{ matrix.chunk.start }}" \
+            --end-frame "${{ matrix.chunk.end }}" \
+            --width "${{ inputs.width }}" \
+            --height "${{ inputs.height }}"
+
+      - name: Verify chunk output
+        env:
+          START: ${{ matrix.chunk.start }}
+          END: ${{ matrix.chunk.end }}
+        run: |
+          expected=$((END - START))
+          actual=$(ls frames | wc -l)
+          echo "expected $expected frames, got $actual"
+          test "$actual" -eq "$expected"
+
+      - name: Upload output
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.chunk.index }}
+          path: frames/
+          retention-days: 1
+          if-no-files-found: error
