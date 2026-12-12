@@ -31,8 +31,8 @@ See `examples/minimal-scene.html` for the scene contract.
 ## CI
 
 The `CI build` workflow renders an encrypted input file
-(`input.enc`, AES-256-CBC, key supplied as the `INPUT_KEY` Actions
-secret) across parallel standard runners and uploads each chunk's
+(`input.enc`, age format, private key supplied as the `INPUT_KEY`
+Actions secret) across parallel standard runners and uploads each chunk's
 frames as a short-lived artifact. Inputs: input file name, fps,
 duration, total frames, chunk count (max 20).
 
