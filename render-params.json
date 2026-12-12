@@ -1,9 +1,0 @@
-{
-  "input_file": "input.enc",
-  "fps": 30,
-  "duration": 2,
-  "total_frames": 60,
-  "chunk_count": 2,
-  "width": 1280,
-  "height": 720
-}
